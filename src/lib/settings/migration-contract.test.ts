@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const sql = readFileSync(resolve(process.cwd(), "supabase/migrations/20261124001600_business_settings.sql"), "utf8");
+const sql = readFileSync(resolve(process.cwd(), "supabase/migrations/20261124001600_business_settings.sql"), "utf8").replace(/\r\n/g, "\n");
 
 describe("business settings migration contract", () => {
   it("adds confirmation metadata without rewriting existing GST values", () => {
