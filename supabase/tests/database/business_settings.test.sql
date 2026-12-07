@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set search_path = public, extensions;
-select plan(33);
+select plan(39);
 
 insert into auth.users (instance_id,id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at) values
 ('00000000-0000-0000-0000-000000000000','71111111-1111-1111-1111-111111111111','authenticated','authenticated','settings-owner@example.test','',now(),'{}','{}',now(),now()),
@@ -41,7 +41,13 @@ select is(has_function_privilege('authenticated','public.set_quote_status(uuid,t
 select is(has_function_privilege('authenticated','public.set_invoice_status(uuid,text)','execute'),false,'Legacy invoice status RPC cannot bypass controlled issuance');
 select is((select financial_ready from public.get_business_settings('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')),false,'Existing organization is not silently confirmed');
 
-select lives_ok($$select public.update_business_settings('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',(select updated_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'Settings A Limited','Settings A','accounts@example.test','09 555 0100','1 Queen Street',null,null,'Auckland','1010',null,true,'49-091-850','NZD','Pacific/Auckland',14)$$,'Owner can confirm business settings');
+select lives_ok($$select public.update_business_information('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',(select updated_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'Settings Workspace','Settings A Limited','Settings Trading','accounts@example.test','09 555 0100','1 Queen Street',null,null,'Auckland','1010',null)$$,'Owner can save business information without GST confirmation');
+select is((select gst_settings_confirmed_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),null,'Business information does not silently confirm GST settings');
+select is((select display_name from public.organizations where id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'Settings Workspace','Workspace name updates independently');
+select is((select legal_name from public.organizations where id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'Settings A Limited','Legal name remains distinct');
+select is((select business_display_name from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'Settings Trading','Trading name remains distinct');
+select is(has_function_privilege('authenticated','public.update_business_settings(uuid,timestamptz,text,text,text,text,text,text,text,text,text,text,boolean,text,text,text,integer)','execute'),false,'Combined settings update is no longer executable by authenticated users');
+select lives_ok($$select public.update_gst_configuration('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',(select updated_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),true,'49-091-850')$$,'Owner can independently confirm GST settings');
 select is((select financial_ready from public.get_business_settings('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')),true,'Complete confirmed settings are financially ready');
 select is((select gst_number from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'049091850','GST number is normalized');
 select lives_ok($$select public.issue_quote('7e111111-1111-1111-1111-111111111111')$$,'Confirmed owner can issue a matching draft');
@@ -51,7 +57,7 @@ select is((select business_gst_registered_snapshot from public.invoices where id
 
 create temporary table stale_draft(id uuid);
 insert into stale_draft select public.create_quote('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','7c111111-1111-1111-1111-111111111111',null,current_date+30,null,null,'[{"description":"Service","quantity":1,"unit_price_cents":10000}]'::jsonb);
-select lives_ok($$select public.update_business_settings('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',(select updated_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'Settings A Limited','Settings A','accounts@example.test','09 555 0100','1 Queen Street',null,null,'Auckland','1010',null,false,null,'NZD','Pacific/Auckland',14)$$,'Owner can change to non-GST registration');
+select lives_ok($$select public.update_gst_configuration('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',(select updated_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),false,null)$$,'Owner can change to non-GST registration');
 select throws_ok($$select public.issue_quote((select id from stale_draft))$$,'23514','GST settings changed. Review and save this draft before issuing it','Stale draft tax configuration blocks issuance');
 select lives_ok($$select public.update_draft_quote((select id from stale_draft),'7c111111-1111-1111-1111-111111111111',null,current_date+30,null,null,'[{"description":"Service","quantity":1,"unit_price_cents":10000}]'::jsonb,(select updated_at from public.quotes where id=(select id from stale_draft)))$$,'Saving a stale draft applies the current tax configuration');
 select is((select tax_rate from public.quote_items where quote_id=(select id from stale_draft)),0.0000::numeric,'Non-GST draft uses zero tax');
@@ -59,15 +65,15 @@ select lives_ok($$select public.issue_quote((select id from stale_draft))$$,'Rev
 select is((select business_gst_registered_snapshot from public.quotes where id=(select id from stale_draft)),false,'Issued non-GST quote captures non-registered status');
 select is((select business_gst_registered_snapshot from public.quotes where id='7e111111-1111-1111-1111-111111111111'),true,'Earlier issued quote keeps its historical GST snapshot');
 select is((select business_gst_registered_snapshot from public.invoices where id='7d111111-1111-1111-1111-111111111111'),true,'Earlier issued invoice keeps its historical GST snapshot');
-select ok((select count(*) >= 2 from public.activity_logs where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' and action='business_settings.updated'),'Settings changes are recorded in the activity log');
+select ok((select count(*) >= 3 from public.activity_logs where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' and action like 'business_settings.%_updated'),'Settings section changes are recorded in the activity log');
 
 select set_config('request.jwt.claims',json_build_object('sub','72222222-2222-2222-2222-222222222222','role','authenticated')::text,true);
 select is((select count(*)::integer from public.get_business_settings('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')),1,'Admin can read organization settings');
-select throws_ok($$select public.update_business_settings('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',(select updated_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'Settings A Limited','Settings A','accounts@example.test',null,'1 Queen Street',null,null,'Auckland','1010',null,true,'049091850','NZD','Pacific/Auckland',14)$$,'42501','Owner role required','Admin cannot update settings');
+select throws_ok($$select public.update_business_information('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',(select updated_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'Settings A','Settings A Limited','Settings A','accounts@example.test',null,'1 Queen Street',null,null,'Auckland','1010',null)$$,'42501','Owner role required','Admin cannot update settings');
 
 select set_config('request.jwt.claims',json_build_object('sub','73333333-3333-3333-3333-333333333333','role','authenticated')::text,true);
 select throws_ok($$select * from public.get_business_settings('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')$$,'42501','Business settings access denied','Technician cannot read business settings');
-select throws_ok($$select public.update_business_settings('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',now(),'Settings A Limited','Settings A','accounts@example.test',null,'1 Queen Street',null,null,'Auckland','1010',null,false,null,'NZD','Pacific/Auckland',14)$$,'42501','Owner role required','Technician cannot update settings');
+select throws_ok($$select public.update_gst_configuration('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',now(),false,null)$$,'42501','Owner role required','Technician cannot update settings');
 
 select set_config('request.jwt.claims',json_build_object('sub','71111111-1111-1111-1111-111111111111','role','authenticated')::text,true);
 select throws_ok($$select * from public.get_business_settings('7bbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')$$,'42501','Business settings access denied','Cross-organization settings access is denied');
@@ -86,8 +92,8 @@ select is((select gst_registered from public.business_settings where organizatio
 select is((select gst_number from public.business_settings where organization_id=(select id from created_no_gst_org)),null,'Non-GST organization stores no GST number');
 
 select set_config('request.jwt.claims',json_build_object('sub','71111111-1111-1111-1111-111111111111','role','authenticated')::text,true);
-select throws_ok($$select public.update_business_settings('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',(select updated_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'Settings A Limited','Settings A','accounts@example.test',null,'1 Queen Street',null,null,'Auckland','1010',null,true,'123456789','NZD','Pacific/Auckland',14)$$,'22023','Enter a valid New Zealand GST number','Invalid GST number is rejected');
-select throws_ok($$select public.update_business_settings('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',(select updated_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'Settings A Limited','Settings A','accounts@example.test',null,'1 Queen Street',null,null,'Auckland','1010',null,false,null,'NZD','Invalid/Timezone',14)$$,'22023','Select a valid IANA timezone','Invalid timezone is rejected');
+select throws_ok($$select public.update_gst_configuration('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',(select updated_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),true,'123456789')$$,'22023','Enter a valid New Zealand GST number','Invalid GST number is rejected');
+select throws_ok($$select public.update_payment_preferences('7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',(select updated_at from public.business_settings where organization_id='7aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),'NZD','Invalid/Timezone',14)$$,'22023','Select a valid IANA timezone','Invalid timezone is rejected');
 
 select * from finish();
 rollback;

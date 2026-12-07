@@ -1,5 +1,6 @@
 export type BusinessSettings = {
   organization_id: string;
+  workspace_name: string;
   legal_name: string | null;
   trading_name: string;
   business_email: string | null;

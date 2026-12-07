@@ -13,7 +13,7 @@ export async function requireSettingsContext() {
 }
 export async function getBusinessSettings(organizationId: string) {
   const supabase = await createClient();
-  const result = await supabase.rpc("get_business_settings", {
+  const result = await supabase.rpc("get_business_settings_v2", {
     p_organization_id: organizationId,
   });
   if (result.error || !result.data?.[0]) {
